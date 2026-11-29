@@ -1,10 +1,13 @@
-.PHONY: help up down restart logs ps doctor add-client export-client list-clients revoke-client shell
+.PHONY: help up pull down restart logs ps doctor add-client export-client list-clients revoke-client shell
 
 help:
 	@./vpnctl --help
 
 up:
 	@./vpnctl up
+
+pull:
+	@./vpnctl pull
 
 down:
 	@./vpnctl down

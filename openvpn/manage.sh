@@ -105,7 +105,7 @@ if [ "$add_client" = 1 ]; then
     die "client '$client' already exists"
   fi
   log "Adding client '$client'"
-  easyrsa --batch --no-inline build-client-full "$client" nopass
+  easyrsa --batch build-client-full "$client" nopass
   write_client_config "$client"
   log "Client configuration written to $CLIENTS_DIR/$client.ovpn"
   exit 0

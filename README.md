@@ -2,14 +2,16 @@
 
 A modern Docker Compose setup for a small self-hosted OpenVPN server.
 
-This is no longer a thin wrapper around the old `kylemanna/openvpn` image. The
-image is built locally from a current Alpine Linux base, bootstraps itself on
-first start, and includes client management and diagnostics.
+This is no longer a thin wrapper around the old `kylemanna/openvpn` image. A
+current multi-architecture image is published in Alpine and Debian variants as
+`ghcr.io/holms/docker-openvpn` and mirrored to Docker Hub as
+`holms/docker-openvpn`; it can also be built locally from this repository. The image bootstraps itself on first start and
+includes client management and diagnostics.
 
 ## What is modernized
 
 - Docker Compose v2 syntax (`docker compose`, no `version` key, no `docker-machine`)
-- Locally built Alpine 3.24 image with current OpenVPN/EasyRSA packages
+- Prebuilt multi-architecture Alpine/Debian images on GHCR and Docker Hub, with reproducible local builds
 - Automatic PKI, server certificate, tls-crypt-v2 key, CRL, and first-client generation
 - Per-client `tls-crypt-v2` keys instead of one shared `tls-auth` key
 - Modern server topology (`topology subnet`) and AEAD cipher negotiation
@@ -40,6 +42,11 @@ cp .env.example .env
 ./vpnctl export client
 ```
 
+By default Compose uses `OPENVPN_IMAGE`
+(`ghcr.io/holms/docker-openvpn:latest`). It pulls the published image when
+available and can build from this repository when it is not. To force a local
+build, use `./vpnctl up --build` instead.
+
 Import `clients/client.ovpn` into OpenVPN Connect, Tunnelblick, or another
 OpenVPN client supporting `tls-crypt-v2` (OpenVPN 2.5 or newer).
 
@@ -58,10 +65,81 @@ Useful commands:
 The underlying Compose commands are also available:
 
 ```bash
-docker compose up -d --build
+docker compose up -d
 docker compose logs -f openvpn
 docker compose down
 ```
+
+## Published images
+
+Release tags are published for `linux/amd64` and `linux/arm64` to both:
+
+- `ghcr.io/holms/docker-openvpn` (primary/default)
+- `holms/docker-openvpn` (existing Docker Hub repository mirror)
+
+Each `vX.Y.Z` git tag publishes Alpine and Debian variants in both registries.
+The unqualified `X.Y.Z` and `latest` tags use the smaller Alpine variant.
+Variant-specific tags are `X.Y.Z-alpine`, `alpine`, `X.Y.Z-debian`, and
+`debian`. GHCR is the default because it does not have Docker Hub's anonymous
+pull rate limits.
+
+For a server, prefer pinning an exact release in `.env` instead of tracking
+`latest`:
+
+```bash
+OPENVPN_IMAGE=ghcr.io/holms/docker-openvpn:X.Y.Z-alpine
+# or
+OPENVPN_IMAGE=ghcr.io/holms/docker-openvpn:X.Y.Z-debian
+```
+
+To use the Docker Hub mirror instead:
+
+```bash
+OPENVPN_IMAGE=holms/docker-openvpn:X.Y.Z-alpine
+# or
+OPENVPN_IMAGE=holms/docker-openvpn:X.Y.Z-debian
+```
+
+Then update deliberately after reviewing a new release:
+
+```bash
+./vpnctl pull
+./vpnctl up
+```
+
+To build the Alpine image yourself rather than pulling it:
+
+```bash
+./vpnctl up --build
+```
+
+To build the Debian variant locally instead, set `OPENVPN_DOCKERFILE` in `.env`:
+
+```bash
+OPENVPN_DOCKERFILE=Dockerfile.debian
+./vpnctl up --build
+```
+
+### Maintainer release setup
+
+Publishing is intentionally tag-only. GHCR uses the workflow's `GITHUB_TOKEN`;
+the Docker Hub mirror requires a separate access token. To enable it for this
+repository:
+
+1. Create a Docker Hub access token with write access for the `holms` namespace.
+2. Add it to the GitHub repository as the `DOCKERHUB_TOKEN` Actions secret.
+3. Tag a commit using strict semver and push the tag:
+
+   ```bash
+   git tag v1.0.0
+   git push origin v1.0.0
+   ```
+
+The CI workflow first runs the same lint and smoke validation used for normal
+commits, then publishes the multi-architecture image to both registries. The
+publish job fails before logging in to either registry if `DOCKERHUB_TOKEN` is
+missing. GHCR package visibility is inherited from this public repository; the
+existing Docker Hub repository keeps its current visibility settings.
 
 ## Client management
 
@@ -101,7 +179,10 @@ All normal configuration is in `.env`:
 | `VPN_CERT_DAYS` | `3650` | Server/client certificate lifetime |
 | `VPN_CA_DAYS` | `3650` | CA certificate lifetime |
 | `VPN_CA_NAME` | `OpenVPN-CA` | CA certificate common name |
-| `ALPINE_VERSION` | `3.24` | Alpine branch used by the local image build |
+| `OPENVPN_IMAGE` | `ghcr.io/holms/docker-openvpn:latest` | Image reference; pin an exact release/variant in production |
+| `OPENVPN_DOCKERFILE` | `Dockerfile` | `Dockerfile` for Alpine or `Dockerfile.debian` for Debian local builds |
+| `ALPINE_VERSION` | `3.24` | Alpine branch used when building the Alpine image locally |
+| `DEBIAN_VERSION` | `13-slim` | Debian tag used when building the Debian image locally |
 
 After changing `.env`, recreate the service:
 
@@ -223,11 +304,19 @@ Do not delete the volume unless you intentionally want a new VPN identity.
 
 ## Maintenance
 
-Rebuild periodically to pick up Alpine/OpenVPN security updates:
+Update the published image deliberately after reviewing release changes:
+
+```bash
+./vpnctl pull
+./vpnctl up
+```
+
+When building locally, rebuild periodically to pick up Alpine/Debian/OpenVPN
+security updates:
 
 ```bash
 docker compose build --pull --no-cache
-docker compose up -d
+docker compose up -d --build
 ```
 
 Validate local script changes with:

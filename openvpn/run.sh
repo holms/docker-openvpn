@@ -221,7 +221,7 @@ initialize_pki() {
   local server_key="$EASYRSA_PKI/private/server.key"
   if [ ! -s "$server_crt" ] && [ ! -s "$server_key" ]; then
     log "Generating the OpenVPN server certificate"
-    easyrsa --batch --no-inline build-server-full server nopass >/dev/null
+    easyrsa --batch build-server-full server nopass >/dev/null
   elif [ ! -s "$server_crt" ] || [ ! -s "$server_key" ]; then
     die "the server certificate/key pair is incomplete in $EASYRSA_PKI"
   fi
@@ -230,7 +230,7 @@ initialize_pki() {
   local client_key="$EASYRSA_PKI/private/$VPN_CLIENT_NAME.key"
   if [ ! -s "$client_crt" ] && [ ! -s "$client_key" ]; then
     log "Generating the initial client certificate '$VPN_CLIENT_NAME'"
-    easyrsa --batch --no-inline build-client-full "$VPN_CLIENT_NAME" nopass >/dev/null
+    easyrsa --batch build-client-full "$VPN_CLIENT_NAME" nopass >/dev/null
   elif [ ! -s "$client_crt" ] || [ ! -s "$client_key" ]; then
     die "the certificate/key pair for initial client '$VPN_CLIENT_NAME' is incomplete"
   fi
