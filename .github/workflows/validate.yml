@@ -31,7 +31,7 @@ jobs:
           - variant: debian
             dockerfile: Dockerfile.debian
     env:
-      IMAGE_TAG: local/docker-compose-openvpn:ci-${{ matrix.variant }}
+      IMAGE_TAG: local/docker-openvpn:ci-${{ matrix.variant }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

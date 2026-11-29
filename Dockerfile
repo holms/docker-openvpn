@@ -29,9 +29,9 @@ ARG IMAGE_VERSION=dev
 LABEL org.opencontainers.image.created="${BUILD_DATE}" \
       org.opencontainers.image.revision="${VCS_REF}" \
       org.opencontainers.image.version="${IMAGE_VERSION}" \
-      org.opencontainers.image.title="docker-compose-openvpn" \
+      org.opencontainers.image.title="docker-openvpn" \
       org.opencontainers.image.description="OpenVPN server with automatic PKI bootstrap and client management" \
-      org.opencontainers.image.source="https://github.com/holms/docker-compose-openvpn"
+      org.opencontainers.image.source="https://github.com/holms/docker-openvpn"
 
 EXPOSE 1194/udp 1194/tcp
 ENTRYPOINT ["/usr/local/bin/openvpn-server-run"]

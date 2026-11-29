@@ -1,327 +1,248 @@
-# docker-compose-openvpn
+# docker-openvpn
 
-A modern Docker Compose setup for a small self-hosted OpenVPN server.
+[![CI](https://github.com/holms/docker-openvpn/actions/workflows/validate.yml/badge.svg)](https://github.com/holms/docker-openvpn/actions/workflows/validate.yml)
+[![Git tag](https://img.shields.io/github/v/tag/holms/docker-openvpn)](https://github.com/holms/docker-openvpn/tags)
+[![Docker Hub pulls](https://img.shields.io/docker/pulls/holms/docker-openvpn)](https://hub.docker.com/r/holms/docker-openvpn)
+[![Docker image size](https://img.shields.io/docker/image-size/holms/docker-openvpn/latest)](https://hub.docker.com/r/holms/docker-openvpn)
+[![GHCR](https://img.shields.io/badge/GHCR-docker--openvpn-blue?logo=github)](https://github.com/holms/docker-openvpn/pkgs/container/docker-openvpn)
 
-This is no longer a thin wrapper around the old `kylemanna/openvpn` image. A
-current multi-architecture image is published in Alpine and Debian variants as
-`ghcr.io/holms/docker-openvpn` and mirrored to Docker Hub as
-`holms/docker-openvpn`; it can also be built locally from this repository. The image bootstraps itself on first start and
-includes client management and diagnostics.
+Self-hosted OpenVPN server in Docker with automatic PKI bootstrap, modern TLS
+settings, per-client `tls-crypt-v2` keys, client revocation, nftables NAT, and
+multi-architecture Alpine/Debian images.
 
-## What is modernized
+## Images
 
-- Docker Compose v2 syntax (`docker compose`, no `version` key, no `docker-machine`)
-- Prebuilt multi-architecture Alpine/Debian images on GHCR and Docker Hub, with reproducible local builds
-- Automatic PKI, server certificate, tls-crypt-v2 key, CRL, and first-client generation
-- Per-client `tls-crypt-v2` keys instead of one shared `tls-auth` key
-- Modern server topology (`topology subnet`) and AEAD cipher negotiation
-- No compression, no legacy `cipher` fallback, TLS minimum version 1.2
-- Server-side kernel data-channel offload (DCO) disabled for container/limited-host compatibility
-- `nftables` as the primary NAT/firewall backend, with iptables compatibility fallback
-- Explicit `/dev/net/tun`, `NET_ADMIN`, and IPv4 forwarding configuration
-- Client add/export/list/revoke commands plus `./vpnctl doctor`
-- Read-only container root filesystem, bounded Docker logs, healthcheck, and restart policy
+| Registry | Image | Use |
+|---|---|---|
+| GHCR | `ghcr.io/holms/docker-openvpn` | Primary/default; no Docker Hub anonymous rate limits |
+| Docker Hub | `holms/docker-openvpn` | Mirror |
+
+All published tags are multi-architecture (`linux/amd64` and `linux/arm64`).
+
+### Tag reference
+
+| Tag example | Base image | Meaning |
+|---|---|---|
+| `latest` | Alpine | Latest release, rolling tag |
+| `alpine` | Alpine | Latest Alpine build, rolling tag |
+| `debian` | Debian | Latest Debian build, rolling tag |
+| `1.0.0` | Alpine | Release 1.0.0 default variant |
+| `1.0.0-alpine` | Alpine 3.24 | Release 1.0.0, Alpine variant |
+| `1.0.0-debian` | Debian 13 slim | Release 1.0.0, Debian variant |
+
+For new releases, replace `1.0.0` with the release version. The unqualified
+version tag always uses the smaller Alpine variant. Pin an exact variant tag in
+production.
 
 ## Requirements
 
-- A Linux server with a public IPv4 address or DNS name
-- Docker Engine with the Compose v2 plugin (`docker compose version`)
-- Host kernel support for TUN/TAP (`/dev/net/tun`)
-- The VPN port open in the host firewall, cloud security group, or router NAT rule
+- Linux server with Docker and Compose v2 (`docker compose version`)
+- Host kernel TUN/TAP support (`/dev/net/tun`)
+- Public IPv4 address or DNS name
+- VPN port open in the host firewall, cloud security group, or router NAT rule
 
-UDP port 1194 is the default and is recommended. TCP is supported as a fallback
-for networks that block UDP, but TCP-over-TCP VPN performance is usually worse.
+UDP 1194 is the default and recommended port/protocol.
 
 ## Quick start
 
 ```bash
+git clone https://github.com/holms/docker-openvpn.git
+cd docker-openvpn
 cp .env.example .env
-# Edit .env. Prefer setting VPN_DNS_NAME to a DNS name pointing at the server.
+```
 
+Edit `.env` and set the public endpoint:
+
+```dotenv
+VPN_DNS_NAME=vpn.example.com
+```
+
+Start the server and export the first client:
+
+```bash
 ./vpnctl up
 ./vpnctl export client
 ```
 
-By default Compose uses `OPENVPN_IMAGE`
-(`ghcr.io/holms/docker-openvpn:latest`). It pulls the published image when
-available and can build from this repository when it is not. To force a local
-build, use `./vpnctl up --build` instead.
-
 Import `clients/client.ovpn` into OpenVPN Connect, Tunnelblick, or another
-OpenVPN client supporting `tls-crypt-v2` (OpenVPN 2.5 or newer).
+OpenVPN 2.5+ client. The `.ovpn` file contains a private key; distribute it
+securely and do not commit it.
 
-If `VPN_DNS_NAME` and `VPN_PUBLIC_IP` are both empty, first boot attempts to
-auto-detect the server's public IPv4 address. A DNS name is still strongly
-recommended because an auto-detected IP can change.
-
-Useful commands:
-
-```bash
-./vpnctl logs      # follow server logs
-./vpnctl ps        # container status
-./vpnctl doctor    # diagnose common startup/connectivity problems
-```
-
-The underlying Compose commands are also available:
-
-```bash
-docker compose up -d
-docker compose logs -f openvpn
-docker compose down
-```
-
-## Published images
-
-Release tags are published for `linux/amd64` and `linux/arm64` to both:
-
-- `ghcr.io/holms/docker-openvpn` (primary/default)
-- `holms/docker-openvpn` (existing Docker Hub repository mirror)
-
-Each `vX.Y.Z` git tag publishes Alpine and Debian variants in both registries.
-The unqualified `X.Y.Z` and `latest` tags use the smaller Alpine variant.
-Variant-specific tags are `X.Y.Z-alpine`, `alpine`, `X.Y.Z-debian`, and
-`debian`. GHCR is the default because it does not have Docker Hub's anonymous
-pull rate limits.
-
-For a server, prefer pinning an exact release in `.env` instead of tracking
-`latest`:
-
-```bash
-OPENVPN_IMAGE=ghcr.io/holms/docker-openvpn:X.Y.Z-alpine
-# or
-OPENVPN_IMAGE=ghcr.io/holms/docker-openvpn:X.Y.Z-debian
-```
-
-To use the Docker Hub mirror instead:
-
-```bash
-OPENVPN_IMAGE=holms/docker-openvpn:X.Y.Z-alpine
-# or
-OPENVPN_IMAGE=holms/docker-openvpn:X.Y.Z-debian
-```
-
-Then update deliberately after reviewing a new release:
-
-```bash
-./vpnctl pull
-./vpnctl up
-```
-
-To build the Alpine image yourself rather than pulling it:
-
-```bash
-./vpnctl up --build
-```
-
-To build the Debian variant locally instead, set `OPENVPN_DOCKERFILE` in `.env`:
-
-```bash
-OPENVPN_DOCKERFILE=Dockerfile.debian
-./vpnctl up --build
-```
-
-### Maintainer release setup
-
-Publishing is intentionally tag-only. GHCR uses the workflow's `GITHUB_TOKEN`;
-the Docker Hub mirror requires a separate access token. To enable it for this
-repository:
-
-1. Create a Docker Hub access token with write access for the `holms` namespace.
-2. Add it to the GitHub repository as the `DOCKERHUB_TOKEN` Actions secret.
-3. Tag a commit using strict semver and push the tag:
-
-   ```bash
-   git tag v1.0.0
-   git push origin v1.0.0
-   ```
-
-The CI workflow first runs the same lint and smoke validation used for normal
-commits, then publishes the multi-architecture image to both registries. The
-publish job fails before logging in to either registry if `DOCKERHUB_TOKEN` is
-missing. GHCR package visibility is inherited from this public repository; the
-existing Docker Hub repository keeps its current visibility settings.
+If neither `VPN_DNS_NAME` nor `VPN_PUBLIC_IP` is set, first boot tries to
+auto-detect the host's public IPv4 address. A DNS name is strongly recommended.
 
 ## Client management
 
-```bash
-./vpnctl add alice              # create clients/alice.ovpn
-./vpnctl export alice           # refresh/export clients/alice.ovpn
-./vpnctl list                   # list valid clients
-./vpnctl revoke alice           # revoke after confirmation
-./vpnctl revoke alice --yes     # revoke without prompting
-```
+| Command | Purpose |
+|---|---|
+| `./vpnctl add alice` | Create and export `clients/alice.ovpn` |
+| `./vpnctl export alice` | Export/refresh `clients/alice.ovpn` |
+| `./vpnctl list` | List valid client certificates |
+| `./vpnctl revoke alice` | Revoke a client after confirmation |
+| `./vpnctl revoke alice --yes` | Revoke without prompting |
 
-Client profiles contain private keys. Treat every `.ovpn` file as a secret and
-do not commit it. The `clients/` output directory is already covered by
-`.gitignore`.
+Issue one certificate per device or person. Reusing the same certificate on
+multiple simultaneous connections causes sessions to displace each other.
 
-Revocation updates the certificate revocation list inside the server volume;
-the running OpenVPN server reads the updated CRL for new connections.
+## Server commands
+
+| Command | Purpose |
+|---|---|
+| `./vpnctl up` | Start using the configured/published image |
+| `./vpnctl up --build` | Force a local image build |
+| `./vpnctl pull` | Pull the configured image |
+| `./vpnctl logs` | Follow server logs |
+| `./vpnctl ps` | Show Compose service status |
+| `./vpnctl doctor` | Run host and container diagnostics |
+| `./vpnctl restart` | Restart the OpenVPN container |
+| `./vpnctl down` | Stop/remove the container, keeping the volume |
+| `./vpnctl shell` | Open a shell in the running container |
 
 ## Configuration
 
-All normal configuration is in `.env`:
+Configuration is in `.env`:
 
 | Variable | Default | Meaning |
-|---|---:|---|
-| `VPN_DNS_NAME` | empty | DNS name clients use to reach the server; preferred over IP auto-detection |
+|---|---|---|
+| `VPN_DNS_NAME` | empty | Public DNS name used by clients |
 | `VPN_PUBLIC_IP` | empty | Public IPv4 address if DNS is not used |
 | `VPN_PROTO` | `udp` | `udp` or `tcp` |
 | `VPN_PORT` | `1194` | External and internal VPN port |
-| `VPN_CLIENT_NAME` | `client` | First client certificate/profile to create |
-| `VPN_DNS_SRV1` / `VPN_DNS_SRV2` | Cloudflare DNS | DNS servers pushed to clients |
-| `VPN_SUBNET` | `10.8.0.0/24` | IPv4 tunnel network, `/8` through `/30` |
-| `VPN_FULL_TUNNEL` | `true` | Push a default route so all client traffic uses the VPN |
-| `VPN_PUSH_ROUTES` | empty | Optional comma-separated CIDRs to push, useful for split tunneling |
+| `VPN_CLIENT_NAME` | `client` | First client certificate/profile |
+| `VPN_DNS_SRV1` / `VPN_DNS_SRV2` | `1.1.1.1` / `1.0.0.1` | DNS servers pushed to clients |
+| `VPN_SUBNET` | `10.8.0.0/24` | IPv4 tunnel network |
+| `VPN_FULL_TUNNEL` | `true` | Route all client traffic through the VPN |
+| `VPN_PUSH_ROUTES` | empty | Comma-separated CIDRs for split tunneling |
 | `VPN_CLIENT_TO_CLIENT` | `false` | Allow VPN clients to reach each other |
-| `VPN_ENABLE_NAT` | `true` | Masquerade client traffic leaving the container |
-| `VPN_KEY_SIZE` | `3072` | RSA key size for newly generated PKI material |
+| `VPN_ENABLE_NAT` | `true` | Masquerade VPN traffic leaving the container |
+| `VPN_KEY_SIZE` | `3072` | RSA key size for newly generated certificates |
 | `VPN_CERT_DAYS` | `3650` | Server/client certificate lifetime |
 | `VPN_CA_DAYS` | `3650` | CA certificate lifetime |
 | `VPN_CA_NAME` | `OpenVPN-CA` | CA certificate common name |
-| `OPENVPN_IMAGE` | `ghcr.io/holms/docker-openvpn:latest` | Image reference; pin an exact release/variant in production |
-| `OPENVPN_DOCKERFILE` | `Dockerfile` | `Dockerfile` for Alpine or `Dockerfile.debian` for Debian local builds |
-| `ALPINE_VERSION` | `3.24` | Alpine branch used when building the Alpine image locally |
-| `DEBIAN_VERSION` | `13-slim` | Debian tag used when building the Debian image locally |
+| `OPENVPN_IMAGE` | `ghcr.io/holms/docker-openvpn:latest` | Image reference to run |
+| `OPENVPN_DOCKERFILE` | `Dockerfile` | Local build variant: `Dockerfile` or `Dockerfile.debian` |
+| `ALPINE_VERSION` | `3.24` | Alpine base for local Alpine builds |
+| `DEBIAN_VERSION` | `13-slim` | Debian base for local Debian builds |
 
-After changing `.env`, recreate the service:
+After changing `.env`, recreate the service and export updated client profiles:
 
 ```bash
 ./vpnctl up
+./vpnctl export client
 ```
 
-Server and client templates are regenerated at container start while the PKI is
-preserved in the `openvpn-data` volume. If you change the endpoint, protocol,
-port, DNS, routes, or tunnel network, export and redistribute updated client
-profiles.
+For a split tunnel, set `VPN_FULL_TUNNEL=false` and list only the networks that
+should use the VPN:
 
-## Firewall and routing model
-
-The container publishes `VPN_PORT` on the host. Inside its own network
-namespace it:
-
-1. verifies IPv4 forwarding,
-2. creates NAT masquerading for `VPN_SUBNET`, and
-3. permits forwarding for VPN client traffic.
-
-`nftables` is preferred. If the host/kernel does not support nftables in the
-container, the startup script falls back to `iptables` or `iptables-legacy`.
-
-This container-internal NAT does not open the external port for you. You still
-need the appropriate firewall/security-group/router rule, for example inbound
-UDP 1194.
-
-## Troubleshooting
-
-### `/dev/net/tun is not available`
-
-On the Docker host, load the kernel module:
-
-```bash
-sudo modprobe tun
+```dotenv
+VPN_FULL_TUNNEL=false
+VPN_PUSH_ROUTES=192.168.10.0/24,192.168.20.0/24
 ```
 
-Some OpenVZ/LXC VPS platforms expose TUN/TAP only after enabling it in the
-provider control panel. If the provider does not support it, OpenVPN cannot run
-in a normal container there.
+## Updating
 
-### Container starts, but clients time out
+Pin an exact variant in `.env`:
 
-Check in order:
-
-1. `VPN_DNS_NAME`/`VPN_PUBLIC_IP` is the address clients can actually reach.
-2. The host firewall allows the configured port and protocol.
-3. The cloud security group or router port-forwarding rule allows the same port.
-4. The client profile was exported after the last endpoint/port/protocol change.
-5. `./vpnctl logs` does not show a protocol or bind error.
-
-For UDP, both the firewall rule and Docker port mapping must be UDP. A TCP rule
-will not permit UDP VPN traffic.
-
-### Clients connect but have no internet access
-
-Run:
-
-```bash
-./vpnctl doctor
-./vpnctl logs
+```dotenv
+OPENVPN_IMAGE=ghcr.io/holms/docker-openvpn:1.0.0-alpine
 ```
 
-Look for IPv4-forwarding or NAT errors. Also check whether `VPN_SUBNET`
-overlaps the client's local LAN. If it does, choose a less common subnet such
-as `10.77.77.0/24` in `.env`, recreate the container, and redistribute profiles.
-
-### `neither nftables nor iptables is usable`
-
-The container needs `cap_add: NET_ADMIN` (already present in `compose.yaml`).
-Some rootless or heavily restricted container runtimes do not permit firewall
-changes even with that capability. Rootless Podman may also refuse to pass
-`/dev/net/tun` into an unprivileged container. Run the container with normal
-rootful Docker on a Linux host, or configure `VPN_ENABLE_NAT=false` and handle
-routing/NAT outside the container yourself.
-
-### View detailed state
-
-```bash
-./vpnctl logs
-./vpnctl doctor
-./vpnctl shell
-```
-
-Inside the shell, useful commands include:
-
-```bash
-openvpn --version
-ip addr
-ip route
-nft list table ip openvpn 2>/dev/null || true
-cat /tmp/openvpn-status.log 2>/dev/null || true
-```
-
-## Security notes
-
-- Automation requires the CA and client private keys to be available in the
-  Docker volume without interactive passphrases. Protect the host, volume, and
-  backups accordingly.
-- This is appropriate for a small personal/team VPN. If your threat model
-  requires an offline CA or passphrase-protected signing keys, use a manual
-  EasyRSA workflow instead of automatic bootstrap.
-- Every client receives a distinct `tls-crypt-v2` key. This is stronger than
-  the older shared `tls-auth`/`tls-crypt` group-key model.
-- Compression is intentionally disabled to avoid compression-oracle attacks.
-- OpenVPN 2.5 or newer is required on clients because profiles use
-  `tls-crypt-v2`.
-
-## Backup and reset
-
-Back up the named Docker volume `openvpn-data` before upgrades or host
-migration. It contains the CA, all certificates, revocation state, and client
-profiles.
-
-A reset is destructive: stopping the container and deleting the volume erases
-the CA and every client certificate, requiring all clients to be reprovisioned.
-Do not delete the volume unless you intentionally want a new VPN identity.
-
-## Maintenance
-
-Update the published image deliberately after reviewing release changes:
+Then update deliberately:
 
 ```bash
 ./vpnctl pull
 ./vpnctl up
 ```
 
-When building locally, rebuild periodically to pick up Alpine/Debian/OpenVPN
-security updates:
+To use the Docker Hub mirror instead, replace the image prefix with
+`holms/docker-openvpn`.
+
+## Local image builds
+
+Alpine is the default local build:
 
 ```bash
-docker compose build --pull --no-cache
-docker compose up -d --build
+./vpnctl up --build
 ```
 
-Validate local script changes with:
+Debian local build:
+
+```dotenv
+OPENVPN_DOCKERFILE=Dockerfile.debian
+```
+
+Then run:
 
 ```bash
-shellcheck openvpn/*.sh vpnctl
-docker compose config --quiet
+./vpnctl up --build
 ```
+
+## Networking and firewall
+
+The container:
+
+1. publishes `VPN_PORT`/`VPN_PROTO` on the host,
+2. enables IPv4 forwarding in its container namespace,
+3. creates nftables NAT/forwarding rules for `VPN_SUBNET`, and
+4. falls back to iptables compatibility backends when nftables is unavailable.
+
+This does not open the external firewall or cloud security-group port for you.
+For the default configuration, allow inbound UDP 1194 to the host.
+
+## Troubleshooting
+
+Run diagnostics first:
+
+```bash
+./vpnctl doctor
+./vpnctl logs
+```
+
+| Symptom | Likely cause and fix |
+|---|---|
+| `/dev/net/tun is not available` | Run `sudo modprobe tun` on the host, or enable TUN/TAP in the VPS control panel |
+| Clients time out | Check public DNS/IP, host firewall, cloud security group, and router forwarding |
+| UDP port is open but TCP was tested | UDP and TCP firewall rules are different; test/open the correct protocol |
+| Clients connect without internet | Check `VPN_SUBNET` overlap, `VPN_ENABLE_NAT`, and NAT errors in logs |
+| Config changes have no effect | Recreate with `./vpnctl up` and export new client profiles |
+| Rootless container cannot start | Rootless runtimes may block TUN or nftables; use normal rootful Docker on Linux |
+| Old client cannot connect | Use an OpenVPN 2.5+ client with `tls-crypt-v2` support |
+
+## Security notes
+
+- Client `.ovpn` files contain private keys. Treat them as secrets.
+- The Docker volume contains the CA and all private keys. Protect the host,
+  volume, and backups.
+- Automatic bootstrap uses passphrase-less keys so the server can start without
+  interaction. Do not use this model if you require an offline CA.
+- Compression is disabled. Legacy BF-CBC fallback is intentionally unsupported.
+- Revocation updates the CRL used for new connections.
+
+## Backup and reset
+
+Back up the Compose `openvpn-data` volume before upgrades or migration. It
+contains the CA, certificates, keys, CRL state, and generated client profiles.
+While the container is running, one simple backup method is:
+
+```bash
+backup_dir="backups/openvpn-$(date +%Y%m%d%H%M%S)"
+mkdir -p "$backup_dir"
+docker cp "$(docker compose ps -q openvpn):/etc/openvpn/." "$backup_dir/"
+chmod 700 "$backup_dir"
+```
+
+Resetting the volume creates a completely new VPN identity and invalidates all
+existing clients. Do not remove it unless that is intentional.
+
+## Maintainer releases
+
+The release workflow is tag-only:
+
+```bash
+git tag vX.Y.Z
+git push origin vX.Y.Z
+```
+
+CI runs lint plus Alpine/Debian smoke tests, then publishes both variants to
+GHCR and Docker Hub. Docker Hub publishing uses the `DOCKERHUB_TOKEN` Actions
+secret; GHCR uses the workflow `GITHUB_TOKEN`.
