@@ -1,0 +1,5 @@
+.env
+clients/*.ovpn
+clients/*.tmp
+openvpn-data/
+.DS_Store

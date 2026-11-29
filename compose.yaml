@@ -1,0 +1,55 @@
+services:
+  openvpn:
+    build:
+      context: .
+      args:
+        ALPINE_VERSION: ${ALPINE_VERSION:-3.24}
+    image: local/docker-compose-openvpn:latest
+    restart: unless-stopped
+    init: true
+    ports:
+      - "${VPN_PORT:-1194}:${VPN_PORT:-1194}/${VPN_PROTO:-udp}"
+    environment:
+      VPN_DNS_NAME: ${VPN_DNS_NAME:-}
+      VPN_PUBLIC_IP: ${VPN_PUBLIC_IP:-}
+      VPN_PROTO: ${VPN_PROTO:-udp}
+      VPN_PORT: ${VPN_PORT:-1194}
+      VPN_CLIENT_NAME: ${VPN_CLIENT_NAME:-client}
+      VPN_DNS_SRV1: ${VPN_DNS_SRV1:-1.1.1.1}
+      VPN_DNS_SRV2: ${VPN_DNS_SRV2:-1.0.0.1}
+      VPN_SUBNET: ${VPN_SUBNET:-10.8.0.0/24}
+      VPN_PUSH_ROUTES: ${VPN_PUSH_ROUTES:-}
+      VPN_FULL_TUNNEL: ${VPN_FULL_TUNNEL:-true}
+      VPN_CLIENT_TO_CLIENT: ${VPN_CLIENT_TO_CLIENT:-false}
+      VPN_ENABLE_NAT: ${VPN_ENABLE_NAT:-true}
+      VPN_KEY_SIZE: ${VPN_KEY_SIZE:-3072}
+      VPN_CERT_DAYS: ${VPN_CERT_DAYS:-3650}
+      VPN_CA_DAYS: ${VPN_CA_DAYS:-3650}
+      VPN_CA_NAME: ${VPN_CA_NAME:-OpenVPN-CA}
+    volumes:
+      - openvpn-data:/etc/openvpn
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    sysctls:
+      - net.ipv4.ip_forward=1
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    healthcheck:
+      test: ["CMD-SHELL", "pidof openvpn >/dev/null 2>&1 && ip link show dev tun0 >/dev/null 2>&1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  openvpn-data:

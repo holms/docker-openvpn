@@ -1,0 +1,88 @@
+name: validate
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install shellcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+      - name: Lint shell scripts
+        run: shellcheck openvpn/*.sh vpnctl
+      - name: Validate compose file
+        run: docker compose config --quiet
+
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build image
+        run: docker build -t local/docker-compose-openvpn:ci .
+      - name: Start OpenVPN smoke container
+        run: |
+          sudo modprobe tun || true
+          docker volume create openvpn-ci-data
+          docker run -d --name openvpn-ci \
+            --cap-add NET_ADMIN \
+            --device /dev/net/tun \
+            --sysctl net.ipv4.ip_forward=1 \
+            --read-only \
+            --security-opt no-new-privileges:true \
+            --tmpfs /tmp:rw,noexec,nosuid,size=16m \
+            -v openvpn-ci-data:/etc/openvpn \
+            -e VPN_PUBLIC_IP=127.0.0.1 \
+            -e VPN_KEY_SIZE=2048 \
+            local/docker-compose-openvpn:ci
+      - name: Wait for automatic bootstrap
+        timeout-minutes: 3
+        run: |
+          for i in $(seq 1 60); do
+            if docker exec openvpn-ci test -s /etc/openvpn/clients/client.ovpn 2>/dev/null && \
+               docker exec openvpn-ci pidof openvpn >/dev/null 2>&1; then
+              echo "OpenVPN bootstrap completed"
+              exit 0
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' openvpn-ci 2>/dev/null)" != "true" ]; then
+              echo "Container exited during bootstrap" >&2
+              docker logs openvpn-ci 2>&1 || true
+              exit 1
+            fi
+            sleep 2
+          done
+          echo "Timed out waiting for OpenVPN bootstrap" >&2
+          docker logs openvpn-ci 2>&1 || true
+          exit 1
+      - name: Verify generated server and client state
+        run: |
+          docker exec openvpn-ci ovpn-manage --doctor
+          docker logs openvpn-ci 2>&1 | grep -q "Configured firewall/NAT with nftables"
+          docker exec openvpn-ci test -s /etc/openvpn/server/server.conf
+          docker exec openvpn-ci test -s /etc/openvpn/server/tls-crypt-v2-server.key
+          docker exec openvpn-ci ovpn-manage --listclients
+          docker exec openvpn-ci ovpn-manage --exportclient client > client.ovpn
+          grep -q '<tls-crypt-v2>' client.ovpn
+          grep -q '^remote 127.0.0.1 1194$' client.ovpn
+      - name: Verify client lifecycle
+        run: |
+          docker exec openvpn-ci ovpn-manage --addclient smoke
+          docker exec openvpn-ci ovpn-manage --exportclient smoke > smoke.ovpn
+          grep -q '<tls-crypt-v2>' smoke.ovpn
+          docker exec openvpn-ci ovpn-manage --revokeclient smoke --yes
+          if docker exec openvpn-ci ovpn-manage --exportclient smoke >/dev/null 2>&1; then
+            echo "Revoked client could still be exported" >&2
+            exit 1
+          fi
+      - name: Print logs on failure
+        if: failure()
+        run: docker logs openvpn-ci 2>&1 || true
+      - name: Cleanup
+        if: always()
+        run: |
+          docker rm -f openvpn-ci >/dev/null 2>&1 || true
+          docker volume rm openvpn-ci-data >/dev/null 2>&1 || true

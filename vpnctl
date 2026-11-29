@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
+cd "$ROOT_DIR"
+
+usage() {
+  cat <<'EOT'
+Usage: ./vpnctl <command> [arguments]
+
+Lifecycle:
+  up                         build and start the VPN server
+  down                       stop and remove the container (keeps keys in the volume)
+  restart                    restart the VPN server
+  logs                       follow server logs
+  ps                         show compose service status
+  doctor                     run local and in-container diagnostics
+
+Clients:
+  add NAME                   create a client and save clients/NAME.ovpn
+  export NAME [FILE]         export a client profile (default: clients/NAME.ovpn)
+  list                       list valid clients
+  revoke NAME [--yes]        revoke a client certificate
+
+Advanced:
+  shell                      open a shell in the running container
+  version                    show Docker Compose version
+EOT
+}
+
+compose_cmd=()
+if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+  compose_cmd=(docker compose)
+elif command -v docker-compose >/dev/null 2>&1; then
+  compose_cmd=(docker-compose)
+fi
+
+compose() {
+  if [ "${#compose_cmd[@]}" -eq 0 ]; then
+    printf 'error: Docker Compose v2 is required. Install Docker Desktop or the docker-compose-plugin.\n' >&2
+    exit 1
+  fi
+  "${compose_cmd[@]}" "$@"
+}
+
+need_name() {
+  [ -n "${1:-}" ] || {
+    printf 'error: client name is required\n' >&2
+    usage
+    exit 1
+  }
+}
+
+export_client() {
+  local name="$1"
+  local output="${2:-$ROOT_DIR/clients/$name.ovpn}"
+  local tmp="$output.tmp"
+  mkdir -p "$(dirname "$output")"
+  if compose exec -T openvpn ovpn-manage --exportclient "$name" > "$tmp"; then
+    chmod 600 "$tmp"
+    mv "$tmp" "$output"
+    printf 'Client profile written to %s\n' "$output"
+  else
+    rm -f "$tmp"
+    return 1
+  fi
+}
+
+doctor() {
+  printf '%s\n' '== host checks =='
+  if [ "${#compose_cmd[@]}" -gt 0 ]; then
+    printf 'ok      Docker Compose command: %s\n' "${compose_cmd[*]}"
+  else
+    printf 'failed  Docker Compose v2 was not found\n'
+  fi
+
+  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    printf 'ok      Docker daemon is reachable\n'
+  else
+    printf 'failed  Docker daemon is not reachable\n'
+  fi
+
+  if [ -e /dev/net/tun ]; then
+    printf 'ok      /dev/net/tun exists on this host\n'
+  else
+    printf 'warning /dev/net/tun is not visible here; on macOS/Windows this can still exist inside the Docker VM\n'
+  fi
+
+  printf '\n%s\n' '== compose configuration =='
+  if compose config --quiet >/dev/null 2>&1; then
+    printf 'ok      compose.yaml parses successfully\n'
+  else
+    printf 'failed  compose.yaml did not parse; run: docker compose config\n'
+  fi
+
+  printf '\n%s\n' '== service status =='
+  compose ps 2>/dev/null || true
+
+  printf '\n%s\n' '== in-container checks =='
+  if compose exec -T openvpn ovpn-manage --doctor 2>/dev/null; then
+    :
+  else
+    printf 'warning in-container checks did not run or reported failures; if the container is not up yet, run ./vpnctl up first\n'
+  fi
+
+  cat <<'EOT'
+
+External checklist:
+  1. The host firewall allows inbound VPN_PORT/PROTO (default UDP 1194).
+  2. The cloud security group or router port forwarding allows the same port.
+  3. VPN_DNS_NAME or VPN_PUBLIC_IP matches the address clients can reach.
+  4. If clients connect but have no internet, review ./vpnctl logs for NAT/firewall errors.
+EOT
+}
+
+command_name="${1:-}"
+case "$command_name" in
+  up)
+    compose up -d --build
+    cat <<'EOT'
+
+VPN server started. Export the initial client with:
+  ./vpnctl export client
+
+If you changed VPN_CLIENT_NAME, use that client name instead.
+EOT
+    ;;
+  down)
+    compose down
+    ;;
+  restart)
+    compose restart openvpn
+    ;;
+  logs)
+    compose logs -f openvpn
+    ;;
+  ps)
+    compose ps
+    ;;
+  doctor)
+    doctor
+    ;;
+  add)
+    need_name "${2:-}"
+    compose exec -T openvpn ovpn-manage --addclient "$2"
+    export_client "$2"
+    ;;
+  export)
+    need_name "${2:-}"
+    export_client "$2" "${3:-}"
+    ;;
+  list)
+    compose exec -T openvpn ovpn-manage --listclients
+    ;;
+  revoke)
+    need_name "${2:-}"
+    if [ "${3:-}" = "--yes" ] || [ "${3:-}" = "-y" ]; then
+      compose exec -T openvpn ovpn-manage --revokeclient "$2" --yes
+    else
+      compose exec openvpn ovpn-manage --revokeclient "$2"
+    fi
+    ;;
+  shell)
+    compose exec openvpn bash
+    ;;
+  version)
+    compose version
+    ;;
+  -h|--help|help|"")
+    usage
+    ;;
+  *)
+    printf 'error: unknown command: %s\n\n' "$command_name" >&2
+    usage
+    exit 1
+    ;;
+esac
