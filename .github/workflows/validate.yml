@@ -81,6 +81,62 @@ jobs:
           docker exec openvpn-ci ovpn-manage --exportclient client > client.ovpn
           grep -q '<tls-crypt-v2>' client.ovpn
           grep -q '^remote 127.0.0.1 1194$' client.ovpn
+      - name: Verify generated server configuration
+        run: |
+          docker exec openvpn-ci cat /etc/openvpn/server/server.conf
+          docker exec openvpn-ci grep -q '^server 10.8.0.0 255.255.255.0 nopool$' /etc/openvpn/server/server.conf
+          docker exec openvpn-ci grep -q '^ifconfig-pool 10.8.0.2 10.8.0.127 255.255.255.0$' /etc/openvpn/server/server.conf
+          docker exec openvpn-ci grep -q '^client-config-dir ' /etc/openvpn/server/server.conf
+          docker exec openvpn-ci grep -q '^status-version 2$' /etc/openvpn/server/server.conf
+          docker exec openvpn-ci grep -q '^block-ipv6$' /etc/openvpn/server/server.conf
+          docker exec openvpn-ci grep -q '^push "redirect-gateway ipv6"$' /etc/openvpn/server/server.conf
+          docker exec openvpn-ci grep -q '^push "ifconfig-ipv6 fd15:53b6:dead::2/64 fd15:53b6:dead::1"$' /etc/openvpn/server/server.conf
+      - name: Verify static IP rules
+        run: |
+          docker exec openvpn-ci ovpn-manage --setip client 10.8.0.200
+          docker exec openvpn-ci grep -q '^ifconfig-push 10.8.0.200 ' /etc/openvpn/server/ccd/client
+          docker exec openvpn-ci ovpn-manage --listclients | grep -q '10.8.0.200'
+          if docker exec openvpn-ci ovpn-manage --setip client 10.8.0.50; then
+            echo "setip accepted an address inside the dynamic pool" >&2
+            exit 1
+          fi
+          if docker exec openvpn-ci ovpn-manage --setip client 192.168.7.200; then
+            echo "setip accepted an address outside the subnet" >&2
+            exit 1
+          fi
+          docker exec openvpn-ci ovpn-manage --addclient smoke2
+          if docker exec openvpn-ci ovpn-manage --setip smoke2 10.8.0.200; then
+            echo "setip accepted an IP already assigned to another client" >&2
+            exit 1
+          fi
+          docker exec openvpn-ci ovpn-manage --setip smoke2 10.8.0.210
+          docker exec openvpn-ci ovpn-manage --revokeclient smoke2 --yes
+          if docker exec openvpn-ci test -f /etc/openvpn/server/ccd/smoke2; then
+            echo "revoke left a CCD file behind" >&2
+            exit 1
+          fi
+      - name: Connect a real client with a static IP
+        run: |
+          chmod 644 client.ovpn
+          docker run -d --name openvpn-ci-client \
+            --network container:openvpn-ci \
+            --device /dev/net/tun \
+            --cap-add NET_ADMIN \
+            -v "$PWD/client.ovpn:/client.ovpn:ro" \
+            --entrypoint openvpn "$IMAGE_TAG" --config /client.ovpn --disable-dco
+          for _ in $(seq 1 30); do
+            if docker logs openvpn-ci-client 2>&1 | grep -q "Initialization Sequence Completed"; then
+              break
+            fi
+            sleep 2
+          done
+          docker logs openvpn-ci-client 2>&1 | grep -q "Initialization Sequence Completed"
+          docker exec openvpn-ci-client ip -4 addr | grep -q 'inet 10\.8\.0\.200/'
+          docker exec openvpn-ci-client ping -c 3 -W 5 10.8.0.1
+          sleep 12
+          docker exec openvpn-ci ovpn-manage --status | tee status.out
+          grep -q '10\.8\.0\.200' status.out
+          grep -q 'client' status.out
       - name: Verify client lifecycle
         run: |
           docker exec openvpn-ci ovpn-manage --addclient smoke
@@ -97,6 +153,7 @@ jobs:
       - name: Cleanup
         if: always()
         run: |
+          docker rm -f openvpn-ci-client >/dev/null 2>&1 || true
           docker rm -f openvpn-ci >/dev/null 2>&1 || true
           docker volume rm openvpn-ci-data >/dev/null 2>&1 || true
 

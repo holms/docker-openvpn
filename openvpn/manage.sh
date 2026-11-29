@@ -20,8 +20,11 @@ Usage: ovpn-manage <action> [arguments]
 Actions:
   --addclient NAME        create a client certificate and .ovpn profile
   --exportclient NAME     print an existing client's .ovpn profile to stdout
-  --listclients           list valid (unrevoked) clients
+  --listclients           list valid (unrevoked) clients and their static IPs
   --revokeclient NAME     revoke a client certificate
+  --setip NAME IP         assign a static VPN IP to a client
+  --unsetip NAME          remove a client's static VPN IP assignment
+  --status                show connected clients (refreshed every 10 seconds)
   --doctor                check common container/VPN failure points
 
 Options:
@@ -42,14 +45,47 @@ set_client_name() {
     die "client names may contain only letters, digits, '-' and '_' and must not be 'server'"
 }
 
+# Read the static IP range out of the running server configuration.
+# Sets SERVER_NETMASK, STATIC_START, STATIC_END; fails when the config has no
+# client-config-dir split pool (e.g. a subnet smaller than /29).
+load_static_range() {
+  local server_line
+  server_line="$(awk '$1 == "server" { print; exit }' "$SERVER_CONF")"
+  [ -n "$server_line" ] || die "no 'server' line found in $SERVER_CONF"
+  # shellcheck disable=SC2086
+  set -- $server_line
+  grep -q '^client-config-dir' "$SERVER_CONF" || \
+    die "the server configuration does not support static IPs (subnet smaller than /29); restart or enlarge VPN_SUBNET"
+  pool_details "$2" "$3" || die "could not compute the static IP range from '$server_line'"
+  SERVER_NETMASK="$3"
+}
+
+ccd_ip_of() {
+  local file="$CCD_DIR/$1"
+  [ -f "$file" ] || return 0
+  awk '$1 == "ifconfig-push" { print $2; exit }' "$file"
+}
+
+human_bytes() {
+  awk -v b="$1" 'BEGIN {
+    split("B KiB MiB GiB TiB", u, " "); i = 1;
+    while (b >= 1024 && i < 5) { b /= 1024; i++ }
+    printf "%.1f %s", b, u[i]
+  }'
+}
+
 add_client=0
 export_client=0
 list_clients_flag=0
 revoke_client=0
+set_ip=0
+unset_ip=0
+status_flag=0
 doctor=0
 assume_yes=0
 unsanitized_client=""
 client=""
+requested_ip=""
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -75,6 +111,23 @@ while [ "$#" -gt 0 ]; do
       unsanitized_client="$2"
       shift 2
       ;;
+    --setip)
+      [ "$#" -ge 3 ] || usage "--setip requires a client name and an IPv4 address"
+      set_ip=1
+      unsanitized_client="$2"
+      requested_ip="$3"
+      shift 3
+      ;;
+    --unsetip)
+      [ "$#" -ge 2 ] || usage "--unsetip requires a client name"
+      unset_ip=1
+      unsanitized_client="$2"
+      shift 2
+      ;;
+    --status)
+      status_flag=1
+      shift
+      ;;
     --doctor)
       doctor=1
       shift
@@ -92,9 +145,9 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-action_count=$((add_client + export_client + list_clients_flag + revoke_client + doctor))
+action_count=$((add_client + export_client + list_clients_flag + revoke_client + set_ip + unset_ip + status_flag + doctor))
 [ "$action_count" -eq 1 ] || usage "specify exactly one action"
-if [ "$((add_client + export_client + revoke_client))" -eq 1 ]; then
+if [ "$((add_client + export_client + revoke_client + set_ip + unset_ip))" -eq 1 ]; then
   set_client_name
 fi
 
@@ -123,7 +176,83 @@ if [ "$list_clients_flag" = 1 ]; then
   if [ "${#clients[@]}" -eq 0 ]; then
     log "No valid clients found."
   else
-    printf '%s\n' "${clients[@]}" | nl -s ') '
+    i=0
+    for name in "${clients[@]}"; do
+      i=$((i + 1))
+      ip="$(ccd_ip_of "$name")"
+      if [ -n "$ip" ]; then
+        printf '%d) %s  %s\n' "$i" "$name" "$ip"
+      else
+        printf '%d) %s\n' "$i" "$name"
+      fi
+    done
+  fi
+  exit 0
+fi
+
+if [ "$set_ip" = 1 ]; then
+  client_is_valid "$client" || die "client '$client' does not exist or is revoked"
+  check_ipv4 "$requested_ip" || die "'$requested_ip' is not a valid IPv4 address"
+  load_static_range
+  ip_int="$(ipv4_to_int "$requested_ip")"
+  if ((ip_int < $(ipv4_to_int "$STATIC_START") || ip_int > $(ipv4_to_int "$STATIC_END"))); then
+    die "static IP must be inside $STATIC_START - $STATIC_END"
+  fi
+  mkdir -p "$CCD_DIR"
+  chmod 755 "$CCD_DIR"
+  for file in "$CCD_DIR"/*; do
+    [ -e "$file" ] || continue
+    other="$(basename "$file")"
+    [ "$other" = "$client" ] && continue
+    if [ "$(ccd_ip_of "$other")" = "$requested_ip" ]; then
+      die "IP $requested_ip is already assigned to client '$other'"
+    fi
+  done
+  printf 'ifconfig-push %s %s\n' "$requested_ip" "$SERVER_NETMASK" > "$CCD_DIR/$client"
+  chmod 644 "$CCD_DIR/$client"
+  log "Client '$client' will receive $requested_ip on its next connection"
+  exit 0
+fi
+
+if [ "$unset_ip" = 1 ]; then
+  client_is_valid "$client" || die "client '$client' does not exist or is revoked"
+  if [ ! -f "$CCD_DIR/$client" ]; then
+    die "client '$client' has no static IP assignment"
+  fi
+  rm -f "$CCD_DIR/$client"
+  log "Removed static IP for '$client'; it will get a dynamic address on its next connection"
+  exit 0
+fi
+
+if [ "$status_flag" = 1 ]; then
+  [ -f "$STATUS_FILE" ] || \
+    die "status file $STATUS_FILE does not exist yet; OpenVPN writes it shortly after startup"
+  mapfile -t rows < <(awk -F',' '$1 == "CLIENT_LIST" { print $2 "\t" $3 "\t" $4 "\t" $8 "\t" $6 "\t" $7 }' "$STATUS_FILE")
+  if [ "${#rows[@]}" -eq 0 ]; then
+    log "No clients connected. (status refreshes every 10 seconds)"
+  else
+    names=() reals=() vips=() sinces=() rxs=() txs=()
+    w_name=4 w_real=12 w_vip=6 w_since=15 w_rx=2 w_tx=2
+    for row in "${rows[@]}"; do
+      IFS=$'\t' read -r f_name f_real f_vip f_since f_rx f_tx <<< "$row"
+      f_rx="$(human_bytes "$f_rx")"
+      f_tx="$(human_bytes "$f_tx")"
+      names+=("$f_name") reals+=("$f_real") vips+=("$f_vip") sinces+=("$f_since") rxs+=("$f_rx") txs+=("$f_tx")
+      ((${#f_name} > w_name)) && w_name=${#f_name}
+      ((${#f_real} > w_real)) && w_real=${#f_real}
+      ((${#f_vip} > w_vip)) && w_vip=${#f_vip}
+      ((${#f_since} > w_since)) && w_since=${#f_since}
+      ((${#f_rx} > w_rx)) && w_rx=${#f_rx}
+      ((${#f_tx} > w_tx)) && w_tx=${#f_tx}
+    done
+    fmt="%-${w_name}s  %-${w_real}s  %-${w_vip}s  %-${w_since}s  %${w_rx}s  %${w_tx}s\n"
+    # shellcheck disable=SC2059
+    printf "$fmt" "NAME" "REAL ADDRESS" "VPN IP" "CONNECTED SINCE" "RX" "TX"
+    for idx in "${!names[@]}"; do
+      # shellcheck disable=SC2059
+      printf "$fmt" "${names[$idx]}" "${reals[$idx]}" "${vips[$idx]}" "${sinces[$idx]}" "${rxs[$idx]}" "${txs[$idx]}"
+    done
+    log "(refreshes every 10 seconds)"
   fi
   exit 0
 fi
@@ -143,7 +272,7 @@ if [ "$revoke_client" = 1 ]; then
   easyrsa --batch revoke-issued "$client"
   easyrsa --batch gen-crl
   refresh_crl_copy
-  rm -f "$CLIENTS_DIR/$client.ovpn" "$TCV2_CLIENT_DIR/$client.key"
+  rm -f "$CLIENTS_DIR/$client.ovpn" "$TCV2_CLIENT_DIR/$client.key" "$CCD_DIR/$client"
   log "Client '$client' revoked; the running server will use the updated CRL for new connections"
   exit 0
 fi

@@ -14,50 +14,6 @@ bool_value() {
   esac
 }
 
-check_ipv4() {
-  local ip="$1" octet
-  [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
-  IFS='.' read -r -a octets <<< "$ip"
-  for octet in "${octets[@]}"; do
-    ((10#$octet >= 0 && 10#$octet <= 255)) || return 1
-  done
-  return 0
-}
-
-ipv4_to_int() {
-  local a b c d
-  IFS='.' read -r a b c d <<< "$1"
-  printf '%u' "$(( (10#$a << 24) + (10#$b << 16) + (10#$c << 8) + 10#$d ))"
-}
-
-int_to_ipv4() {
-  local n="$1"
-  printf '%d.%d.%d.%d' \
-    "$(( (n >> 24) & 255 ))" \
-    "$(( (n >> 16) & 255 ))" \
-    "$(( (n >> 8) & 255 ))" \
-    "$(( n & 255 ))"
-}
-
-cidr_details() {
-  local cidr="$1" ip prefix ip_int mask_bits network_int
-  [[ "$cidr" == */* ]] || return 1
-  ip="${cidr%/*}"
-  prefix="${cidr#*/}"
-  check_ipv4 "$ip" || return 1
-  [[ "$prefix" =~ ^[0-9]+$ ]] || return 1
-  ((10#$prefix >= 8 && 10#$prefix <= 30)) || return 1
-  prefix=$((10#$prefix))
-
-  ip_int="$(ipv4_to_int "$ip")"
-  mask_bits=$(( (0xffffffff << (32 - prefix)) & 0xffffffff ))
-  network_int=$((ip_int & mask_bits))
-
-  CIDR_NETWORK="$(int_to_ipv4 "$network_int")"
-  CIDR_NETMASK="$(int_to_ipv4 "$mask_bits")"
-  CIDR_NETWORK_CIDR="$CIDR_NETWORK/$prefix"
-}
-
 check_dns_name() {
   [[ "$1" =~ ^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}\.?$ ]]
 }
@@ -106,6 +62,9 @@ read_env() {
   fi
   if ! VPN_ENABLE_NAT="$(bool_value "${VPN_ENABLE_NAT:-true}")"; then
     die "VPN_ENABLE_NAT must be true or false"
+  fi
+  if ! VPN_BLOCK_IPV6="$(bool_value "${VPN_BLOCK_IPV6:-true}")"; then
+    die "VPN_BLOCK_IPV6 must be true or false"
   fi
 
   VPN_CLIENT_NAME="$(sanitize_client_name "$VPN_CLIENT_NAME")"
@@ -196,8 +155,9 @@ EOT
 }
 
 initialize_pki() {
-  mkdir -p "$SERVER_DIR" "$EASYRSA_DIR" "$CLIENTS_DIR"
+  mkdir -p "$SERVER_DIR" "$EASYRSA_DIR" "$CLIENTS_DIR" "$CCD_DIR"
   chmod 700 "$EASYRSA_DIR" "$CLIENTS_DIR"
+  chmod 755 "$CCD_DIR"
 
   export EASYRSA_BATCH=1
   export EASYRSA_KEY_SIZE="$VPN_KEY_SIZE"
@@ -238,8 +198,8 @@ initialize_pki() {
   if [ ! -s "$TCV2_SERVER_KEY" ]; then
     log "Generating the tls-crypt-v2 server key"
     openvpn --genkey tls-crypt-v2-server "$TCV2_SERVER_KEY" >/dev/null
-    chmod 600 "$TCV2_SERVER_KEY"
   fi
+  chmod 600 "$TCV2_SERVER_KEY"
 
   log "Refreshing the certificate revocation list"
   easyrsa --batch gen-crl >/dev/null
@@ -262,7 +222,6 @@ port $VPN_PORT
 proto $SERVER_PROTO
 dev tun
 topology subnet
-server $VPN_NETWORK $VPN_NETMASK
 ca ca.crt
 cert server.crt
 key server.key
@@ -279,15 +238,44 @@ persist-tun
 user nobody
 group $openvpn_group
 status /tmp/openvpn-status.log 10
+status-version 2
 verb 3
 mute 20
 EOC
+
+  local ovpn_version ovpn_major ovpn_minor
+  ovpn_version="$(openvpn --version | head -n 1 | sed -n 's/^OpenVPN \([0-9][0-9.]*\).*/\1/p')"
+  ovpn_major="${ovpn_version%%.*}"
+  ovpn_minor="${ovpn_version#*.}"
+  ovpn_minor="${ovpn_minor%%.*}"
+  # OpenVPN < 2.7 needs persist-key so the tls-crypt-v2 key remains readable
+  # after dropping privileges; it is the default (and deprecated) on 2.7+.
+  if [ -n "$ovpn_major" ] && ((10#$ovpn_major < 2 || (10#$ovpn_major == 2 && 10#$ovpn_minor < 7))); then
+    printf 'persist-key\n' >> "$tmp_conf"
+  fi
+
+  if pool_details "$VPN_NETWORK" "$VPN_NETMASK"; then
+    cat >> "$tmp_conf" <<EOC
+server $VPN_NETWORK $VPN_NETMASK nopool
+ifconfig-pool $POOL_START $POOL_END $VPN_NETMASK
+client-config-dir $CCD_DIR
+EOC
+  else
+    printf 'server %s %s\n' "$VPN_NETWORK" "$VPN_NETMASK" >> "$tmp_conf"
+  fi
 
   if [ "$VPN_FULL_TUNNEL" = 1 ]; then
     cat >> "$tmp_conf" <<'EOC'
 push "redirect-gateway def1 bypass-dhcp"
 push "block-outside-dns"
 EOC
+    if [ "$VPN_BLOCK_IPV6" = 1 ]; then
+      cat >> "$tmp_conf" <<'EOC'
+push "ifconfig-ipv6 fd15:53b6:dead::2/64 fd15:53b6:dead::1"
+push "redirect-gateway ipv6"
+block-ipv6
+EOC
+    fi
   fi
 
   if [ -n "$VPN_DNS_SRV1" ]; then

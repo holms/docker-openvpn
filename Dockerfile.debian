@@ -9,6 +9,7 @@ RUN apt-get update \
       curl \
       easy-rsa \
       iproute2 \
+      iputils-ping \
       iptables \
       nftables \
       openvpn \

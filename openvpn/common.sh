@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Shared paths and helpers for the OpenVPN container scripts.
 # Variables are intentionally shared with run.sh and manage.sh.
+# shellcheck disable=SC2034
 
 OPENVPN_DIR="${OPENVPN_DIR:-/etc/openvpn}"
 SERVER_DIR="$OPENVPN_DIR/server"
@@ -14,6 +15,8 @@ export SERVER_CONF="$SERVER_DIR/server.conf"
 CLIENT_COMMON="$SERVER_DIR/client-common.txt"
 TCV2_SERVER_KEY="$SERVER_DIR/tls-crypt-v2-server.key"
 TCV2_CLIENT_DIR="$SERVER_DIR/tls-crypt-v2-clients"
+CCD_DIR="$SERVER_DIR/ccd"
+STATUS_FILE="/tmp/openvpn-status.log"
 
 log() {
   printf '%s\n' "$*"
@@ -38,6 +41,83 @@ sanitize_client_name() {
 
 valid_client_name() {
   [ -n "$1" ] && [ "$1" != "server" ] && [ "$1" != "." ] && [ "$1" != ".." ]
+}
+
+check_ipv4() {
+  local ip="$1" octet
+  [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
+  IFS='.' read -r -a octets <<< "$ip"
+  for octet in "${octets[@]}"; do
+    ((10#$octet >= 0 && 10#$octet <= 255)) || return 1
+  done
+  return 0
+}
+
+ipv4_to_int() {
+  local a b c d
+  IFS='.' read -r a b c d <<< "$1"
+  printf '%u' "$(( (10#$a << 24) + (10#$b << 16) + (10#$c << 8) + 10#$d ))"
+}
+
+int_to_ipv4() {
+  local n="$1"
+  printf '%d.%d.%d.%d' \
+    "$(( (n >> 24) & 255 ))" \
+    "$(( (n >> 16) & 255 ))" \
+    "$(( (n >> 8) & 255 ))" \
+    "$(( n & 255 ))"
+}
+
+cidr_details() {
+  local cidr="$1" ip prefix ip_int mask_bits network_int
+  [[ "$cidr" == */* ]] || return 1
+  ip="${cidr%/*}"
+  prefix="${cidr#*/}"
+  check_ipv4 "$ip" || return 1
+  [[ "$prefix" =~ ^[0-9]+$ ]] || return 1
+  ((10#$prefix >= 8 && 10#$prefix <= 30)) || return 1
+  prefix=$((10#$prefix))
+
+  ip_int="$(ipv4_to_int "$ip")"
+  mask_bits=$(( (0xffffffff << (32 - prefix)) & 0xffffffff ))
+  network_int=$((ip_int & mask_bits))
+
+  CIDR_NETWORK="$(int_to_ipv4 "$network_int")"
+  CIDR_NETMASK="$(int_to_ipv4 "$mask_bits")"
+  CIDR_NETWORK_CIDR="$CIDR_NETWORK/$prefix"
+}
+
+# Split the usable subnet into a dynamic pool (first half) and a static range
+# (second half) for client-config-dir ifconfig-push assignments.
+# Sets POOL_START, POOL_END, STATIC_START, STATIC_END.
+# Returns 1 for subnets smaller than /29 (too few addresses to split).
+pool_details() {
+  local network="$1" netmask="$2"
+  local net_int mask_int bcast_int prefix first last mid bits i
+  check_ipv4 "$network" || return 1
+  check_ipv4 "$netmask" || return 1
+  net_int="$(ipv4_to_int "$network")"
+  mask_int="$(ipv4_to_int "$netmask")"
+  net_int=$((net_int & mask_int))
+  bcast_int=$((net_int | (~mask_int & 0xffffffff)))
+
+  prefix=0
+  for i in $(seq 31 -1 0); do
+    bits=$(( (mask_int >> i) & 1 ))
+    [ "$bits" -eq 1 ] || break
+    prefix=$((prefix + 1))
+  done
+  ((prefix >= 8 && prefix <= 29)) || return 1
+
+  first=$((net_int + 1))
+  last=$((bcast_int - 1))
+  mid=$((first + (last - first) / 2))
+
+  POOL_START="$(int_to_ipv4 $((first + 1)))"
+  POOL_END="$(int_to_ipv4 "$mid")"
+  STATIC_START="$(int_to_ipv4 $((mid + 1)))"
+  STATIC_END="$(int_to_ipv4 "$last")"
+  return 0
 }
 
 list_clients() {

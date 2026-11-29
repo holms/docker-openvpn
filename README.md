@@ -77,12 +77,35 @@ auto-detect the host's public IPv4 address. A DNS name is strongly recommended.
 |---|---|
 | `./vpnctl add alice` | Create and export `clients/alice.ovpn` |
 | `./vpnctl export alice` | Export/refresh `clients/alice.ovpn` |
-| `./vpnctl list` | List valid client certificates |
+| `./vpnctl list` | List valid client certificates and their static IPs |
 | `./vpnctl revoke alice` | Revoke a client after confirmation |
 | `./vpnctl revoke alice --yes` | Revoke without prompting |
+| `./vpnctl setip alice 10.8.0.200` | Assign a static VPN IP to a client |
+| `./vpnctl unsetip alice` | Remove a client's static IP assignment |
+| `./vpnctl status` | Show connected clients (refreshes every 10 seconds) |
+
+Revoking also deletes `clients/alice.ovpn` on the host and the client's static
+IP assignment inside the container.
 
 Issue one certificate per device or person. Reusing the same certificate on
 multiple simultaneous connections causes sessions to displace each other.
+
+### Static client IPs
+
+The usable tunnel addresses are split in half: the first half is the dynamic
+pool handed out to ordinary clients, and the second half is reserved for static
+assignments. For the default `10.8.0.0/24` subnet the dynamic pool is
+`10.8.0.2`–`10.8.0.127` and the static range is `10.8.0.128`–`10.8.0.254`.
+
+```bash
+./vpnctl setip alice 10.8.0.200
+```
+
+The IP must come from the static range and cannot be assigned to two clients at
+once. The change takes effect on the client's next connection; no server
+restart is needed. `./vpnctl unsetip alice` returns the client to the dynamic
+pool. Subnets smaller than `/29` have no room for a split, so static IPs are
+unavailable there.
 
 ## Server commands
 
@@ -112,6 +135,7 @@ Configuration is in `.env`:
 | `VPN_DNS_SRV1` / `VPN_DNS_SRV2` | `1.1.1.1` / `1.0.0.1` | DNS servers pushed to clients |
 | `VPN_SUBNET` | `10.8.0.0/24` | IPv4 tunnel network |
 | `VPN_FULL_TUNNEL` | `true` | Route all client traffic through the VPN |
+| `VPN_BLOCK_IPV6` | `true` | In full-tunnel mode, stop client IPv6 traffic from bypassing the VPN |
 | `VPN_PUSH_ROUTES` | empty | Comma-separated CIDRs for split tunneling |
 | `VPN_CLIENT_TO_CLIENT` | `false` | Allow VPN clients to reach each other |
 | `VPN_ENABLE_NAT` | `true` | Masquerade VPN traffic leaving the container |
@@ -138,6 +162,16 @@ should use the VPN:
 VPN_FULL_TUNNEL=false
 VPN_PUSH_ROUTES=192.168.10.0/24,192.168.20.0/24
 ```
+
+### IPv6 leak protection
+
+The tunnel carries IPv4 only. On a dual-stack network (common on home and
+mobile connections) a client would otherwise reach IPv6-enabled sites directly,
+bypassing the VPN. When `VPN_FULL_TUNNEL=true`, `VPN_BLOCK_IPV6=true` (the
+default) routes client IPv6 into the tunnel and rejects it there, so
+applications fall back to IPv4 through the VPN. Set it to `false` if clients
+must keep reaching the Internet over their own IPv6. It has no effect on
+split-tunnel setups.
 
 ## Updating
 
