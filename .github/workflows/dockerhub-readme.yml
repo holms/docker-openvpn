@@ -1,0 +1,93 @@
+name: dockerhub-readme
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - README.md
+      - .github/workflows/dockerhub-readme.yml
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    if: github.repository == 'holms/docker-openvpn'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Sync README to Docker Hub overview
+        env:
+          DOCKERHUB_USERNAME: holms
+          DOCKERHUB_REPOSITORY: holms/docker-openvpn
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import urllib.error
+          import urllib.request
+
+          username = os.environ["DOCKERHUB_USERNAME"]
+          repository = os.environ["DOCKERHUB_REPOSITORY"]
+          secret = os.environ["DOCKERHUB_TOKEN"]
+          readme = pathlib.Path("README.md").read_text(encoding="utf-8")
+          short_description = (
+              "Self-hosted OpenVPN server in Docker with automatic PKI "
+              "bootstrap and client management."
+          )
+
+          def request(url, payload, headers=None, method="POST"):
+              req = urllib.request.Request(
+                  url,
+                  data=json.dumps(payload).encode("utf-8") if payload is not None else None,
+                  headers={"Content-Type": "application/json", **(headers or {})},
+                  method=method,
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as response:
+                      return json.load(response)
+              except urllib.error.HTTPError as exc:
+                  raise RuntimeError(f"{method} {url} failed with HTTP {exc.code}") from exc
+
+          auth_attempts = [
+              (
+                  "https://hub.docker.com/v2/auth/token",
+                  {"identifier": username, "secret": secret},
+                  "access_token",
+                  "Bearer",
+              ),
+              (
+                  "https://hub.docker.com/v2/users/login/",
+                  {"username": username, "password": secret},
+                  "token",
+                  "JWT",
+              ),
+          ]
+
+          patch_url = f"https://hub.docker.com/v2/repositories/{repository}/"
+          patch_payload = {
+              "description": short_description,
+              "full_description": readme,
+          }
+          errors = []
+
+          for auth_url, auth_payload, token_key, scheme in auth_attempts:
+              try:
+                  auth_response = request(auth_url, auth_payload)
+                  token = auth_response[token_key]
+                  request(
+                      patch_url,
+                      patch_payload,
+                      headers={"Authorization": f"{scheme} {token}"},
+                      method="PATCH",
+                  )
+                  print(f"Docker Hub overview synced for {repository}")
+                  break
+              except (KeyError, RuntimeError) as exc:
+                  errors.append(str(exc))
+          else:
+              raise RuntimeError("; ".join(errors))
+          PY
